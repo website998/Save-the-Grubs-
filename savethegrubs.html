@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Save the Grubs!</title>
+<style>
+body {margin:0; display:flex; justify-content:center; align-items:center; height:100vh; background:#000; overflow:hidden;}
+#game {position:relative; width:1024px; height:576px; background:url('hkbg.png') no-repeat center bottom; background-size:contain; overflow:hidden;}
+#knight {position:absolute; bottom:20px; left:0px; width:120px;}
+#slash {position:absolute; bottom:50px; left:160px; width:100px; opacity:0;}
+#grub {position:absolute; bottom:20px; right:100px; width:120px;}
+#ui {position:absolute; top:15px; left:15px; display:flex; flex-direction:column; gap:10px; z-index:10; pointer-events: none;}
+#soul-container {width:150px; height:20px; background:white; border:3px solid black; border-radius:6px; overflow:hidden;}
+#soul-bar {width:100%; height:100%; background:black; transition: width 0.3s;}
+#health-container {display:flex; gap:6px;}
+.hp {width:20px; height:20px; background:white; border:2px solid black; border-radius:50%; transition:background 0.3s;}
+.secret-message {position:absolute; top:20px; left:50%; transform:translateX(-50%); font-size:48px; font-weight:bold; color:orange; text-shadow:2px 2px 4px black;}
+</style>
+</head>
+<body>
+<div id="game">
+  <div id="ui">
+    <div id="soul-container"><div id="soul-bar"></div></div>
+    <div id="health-container">
+      <div class="hp"></div><div class="hp"></div><div class="hp"></div><div class="hp"></div><div class="hp"></div>
+    </div>
+  </div>
+
+  <img id="knight" src="hollowknight.png" alt="Hollow Knight">
+  <img id="slash" src="slash.png" alt="Slash">
+  <img id="grub" src="grub.png" alt="Grub">
+</div>
+
+<script>
+const knight=document.getElementById('knight');
+const slash=document.getElementById('slash');
+const grub=document.getElementById('grub');
+const game=document.getElementById('game');
+const soulBar=document.getElementById('soul-bar');
+const healthElements=document.querySelectorAll('.hp');
+
+let soul=100, health=5, maxHealth=5, knightX=100, knightBottom=20, facingRight=true, hitting=false, jumping=false, jumpVelocity=0;
+const moveSpeed=5, jumpStrength=15, gravity=0.8;
+const keys={a:false,d:false};
+const secretCode=['g','r','u','b'];
+let codeProgress=0;
+
+let currentRoom="start", inSecretRoom=false, inExtraRoom=false;
+let secretGrubs=[], extraGrubs=[], enemies=[];
+const damageCooldown=800;
+let lastHitTime=0;
+
+// Globaali viesti-elementti
+let secretMessageElement = null;
+
+document.addEventListener('keydown',e=>{
+  if(e.key==='a') keys.a=true;
+  if(e.key==='d') keys.d=true;
+  if(e.key==='w') jump();
+  if(e.key==='e') hit();  // Pelaaja lyö E:llä
+  if(e.key==='r') heal();
+
+  // Salaohjelman käsittely
+  if(e.key.toLowerCase()===secretCode[codeProgress]){
+    codeProgress++;
+    if(codeProgress===secretCode.length){
+      if(currentRoom==="secret"){
+        returnToNormalRoom('secret');  // Teleporttaa start-huoneeseen ilman viestiä
+      } else {
+        enterSecretRoom(); // Mene salahuoneeseen normaalisti
+      }
+      codeProgress=0;
+    }
+  } else codeProgress=0;
+});
+
+document.addEventListener('keyup',e=>{if(e.key==='a') keys.a=false;if(e.key==='d') keys.d=false;});
+
+function update(){
+  const gameWidth=game.offsetWidth, knightWidth=knight.offsetWidth, maxX=gameWidth-knightWidth;
+  if(keys.a){knightX-=moveSpeed; knight.style.transform='scaleX(-1)'; facingRight=false;}
+  if(keys.d){knightX+=moveSpeed; knight.style.transform='scaleX(1)'; facingRight=true;}
+
+  if(currentRoom==="start" && knightX>=maxX) enterEnemyRoom();
+  else if(currentRoom==="enemy" && knightX>=maxX) enterExtraRoom();
+  else if(currentRoom==="enemy" && knightX<=0) returnToNormalRoom('enemy');
+  else if(currentRoom==="extra" && knightX<=0) returnToNormalRoom('extra');
+
+  if(knightX<0) knightX=0;
+  if(knightX>maxX) knightX=maxX;
+
+  if(jumping){knightBottom+=jumpVelocity; jumpVelocity-=gravity;
+    const ground=(currentRoom==='secret')?50:20;
+    if(knightBottom<=ground){knightBottom=ground; jumping=false; jumpVelocity=0;}
+  }
+
+  knight.style.left=knightX+'px';
+  knight.style.bottom=knightBottom+'px';
+
+  if(currentRoom==="enemy") {updateEnemies();}
+  checkEnemyCollision();
+  updateSoulBar();
+  updateHealthUI();
+  requestAnimationFrame(update);
+}
+
+function jump(){if(!jumping){jumping=true; jumpVelocity=jumpStrength;}}
+
+function hit(){
+  if(hitting) return; hitting=true;
+  const slashY=knightBottom+30;
+  const startTime=performance.now(), duration=200, swingDistance=20;
+
+  function moveSlash(timestamp){
+    const elapsed=timestamp-startTime, progress=elapsed/duration, offsetX=swingDistance*(1-progress);
+    const slashX=facingRight?knightX+80+offsetX:knightX-60-offsetX;
+    slash.style.left=slashX+'px'; slash.style.bottom=slashY+'px';
+    slash.style.transform=facingRight?'scaleX(1)':'scaleX(-1)'; slash.style.opacity=1;
+    if(elapsed<duration) requestAnimationFrame(moveSlash);
+    else{slash.style.opacity=0; hitting=false;}
+  }
+  requestAnimationFrame(moveSlash);
+
+  const knightRect=knight.getBoundingClientRect();
+  [grub,...secretGrubs,...extraGrubs].forEach(g=>{
+    if(g.style.display!=='none'){
+      const rect=g.getBoundingClientRect();
+      if(knightRect.right>=rect.left-40 && knightRect.left<=rect.right+40){
+        g.src='freedgrub.png'; setTimeout(()=>g.style.display='none',3000);
+      }
+    }
+  });
+
+  enemies.forEach(enemy=>{
+    if(enemy.style.display==='none') return;
+    const rect=enemy.getBoundingClientRect();
+    if(knightRect.right>=rect.left-40 && knightRect.left<=rect.right+40){
+      // Vähennetään 1 hp
+      let h=parseInt(enemy.dataset.health); 
+      h--; 
+      enemy.dataset.health=h;
+
+      // Knockback: poispäin pelaajasta
+      const enemyX = parseFloat(enemy.style.left);
+      const knockbackDistance = 80; // Voimakkuus
+      let moveBack = (enemyX > knightX) ? knockbackDistance : -knockbackDistance;
+      enemy.style.left = (enemyX + moveBack) + 'px';
+      
+      // Lyönnin visuaalinen efekti: valkoiseksi 0,5s
+      const originalFilter = enemy.style.filter;
+      enemy.style.filter='brightness(200%)';
+      setTimeout(()=>{enemy.style.filter = originalFilter;},500);
+
+      if(h<=0){ 
+        enemy.style.display='none'; 
+        soul=Math.min(100,soul+20); 
+        updateSoulBar();
+      }
+    }
+  });
+}
+
+function takeDamage(){
+  const now=Date.now();
+  if(now-lastHitTime<damageCooldown) return;
+  lastHitTime=now;
+  if(health>0){
+    health--;
+    updateHealthUI();
+  }
+}
+
+function heal(){
+  if(health<maxHealth){
+    health++;
+    updateHealthUI();
+  }
+}
+
+function updateSoulBar(){soulBar.style.width=soul+'%';}
+function updateHealthUI(){healthElements.forEach((hp,i)=>{hp.style.background=(i<health)?'white':'black';});}
+
+function enterSecretRoom(){
+  currentRoom="secret"; inSecretRoom=true; inExtraRoom=false;
+  game.style.background="url('secretroom.png') no-repeat center bottom"; game.style.backgroundSize="contain";
+  grub.style.display='none';
+  secretGrubs.forEach(e=>e.remove()); secretGrubs=[]; extraGrubs.forEach(e=>e.remove()); extraGrubs=[]; enemies.forEach(e=>e.remove()); enemies=[];
+  for(let i=0;i<5;i++){
+    const g=document.createElement('img'); g.src='grub.png'; g.style.position='absolute'; g.style.width='120px';
+    g.style.bottom='50px'; g.style.left=(200+i*150)+'px'; game.appendChild(g); secretGrubs.push(g);
+  }
+  // Näytetään viesti
+  secretMessageElement = document.createElement('div');
+  secretMessageElement.textContent = "You discovered the secret room!";
+  secretMessageElement.classList.add('secret-message');
+  game.appendChild(secretMessageElement);
+  setTimeout(() => {
+    if(secretMessageElement && secretMessageElement.parentNode){
+      secretMessageElement.remove();
+      secretMessageElement = null;
+    }
+  }, 8000);
+  knightX=0; knightBottom=50;
+}
+
+function enterExtraRoom(){
+  currentRoom="extra"; inSecretRoom=false; inExtraRoom=true;
+  game.style.background="url('hkbg.png') no-repeat center bottom"; game.style.backgroundSize="contain";
+  grub.style.display='none'; extraGrubs.forEach(g=>g.remove()); extraGrubs=[]; enemies.forEach(e=>e.remove()); enemies=[];
+  knightX=50; knightBottom=20;
+  for(let i=0;i<2;i++){
+    const g=document.createElement('img'); g.src='grub.png'; g.style.position='absolute'; g.style.width='120px';
+    g.style.bottom='20px'; g.style.left=400+i*350+'px'; game.appendChild(g); extraGrubs.push(g);
+  }
+}
+
+function enterEnemyRoom(fromRoom){
+  currentRoom="enemy"; inSecretRoom=false; inExtraRoom=false;
+  game.style.background="url('hkbg.png') no-repeat center bottom"; game.style.backgroundSize="contain";
+  grub.style.display='none'; secretGrubs.forEach(g=>g.remove()); secretGrubs=[]; extraGrubs.forEach(g=>g.remove()); extraGrubs=[]; enemies.forEach(e=>e.remove()); enemies=[];
+  knightX = (fromRoom==='extra') ? game.offsetWidth-knight.offsetWidth-10 : 10; knightBottom=20;
+  for(let i=0;i<2;i++){
+    const enemy=document.createElement('img'); 
+    enemy.src='enemy.png'; enemy.style.position='absolute'; enemy.style.width='100px';
+    enemy.style.bottom='20px'; enemy.style.left=300+i*400+'px'; enemy.dataset.health=2; enemy.dataset.dir='left'; enemy.style.transform='scaleX(1)';
+    game.appendChild(enemy); enemies.push(enemy);
+  }
+}
+
+function returnToNormalRoom(fromRoom){
+  enemies.forEach(e=>e.remove()); enemies=[];
+  // Poistetaan viesti heti, jos on olemassa
+  if(secretMessageElement && secretMessageElement.parentNode){
+    secretMessageElement.remove();
+    secretMessageElement = null;
+  }
+
+  if(fromRoom==='enemy'){ currentRoom="start"; game.style.background="url('hkbg.png') no-repeat center bottom"; game.style.backgroundSize="contain";
+    grub.style.display='block'; grub.src='grub.png'; knightX=game.offsetWidth-knight.offsetWidth-10; knightBottom=20;
+  } else if(fromRoom==='extra'){ enterEnemyRoom('extra'); }
+  else if(fromRoom==='secret'){ currentRoom="start"; game.style.background="url('hkbg.png') no-repeat center bottom"; game.style.backgroundSize="contain";
+    grub.style.display='block'; grub.src='grub.png'; knightX=0; knightBottom=20;
+  }
+  secretGrubs.forEach(g=>g.remove()); secretGrubs=[]; extraGrubs.forEach(g=>g.remove()); extraGrubs=[];
+}
+
+function updateEnemies(){
+  enemies.forEach(enemy=>{
+    let x=parseFloat(enemy.style.left), dir=enemy.dataset.dir;
+    if(dir==='right'){ x+=2; if(x>=game.offsetWidth-enemy.offsetWidth){enemy.dataset.dir='left'; enemy.style.transform='scaleX(1)';} }
+    else { x-=2; if(x<=0){enemy.dataset.dir='right'; enemy.style.transform='scaleX(-1)';} }
+    enemy.style.left=x+'px';
+  });
+}
+
+function checkEnemyCollision(){
+  enemies.forEach(enemy=>{
+    if(enemy.style.display==='none') return;
+    const enemyX = parseFloat(enemy.style.left);
+    const enemyBottom = parseFloat(enemy.style.bottom);
+    const enemyWidth = enemy.offsetWidth;
+    const enemyHeight = enemy.offsetHeight;
+
+    const knightWidth = knight.offsetWidth;
+    const knightHeight = knight.offsetHeight;
+
+    if(knightX < enemyX + enemyWidth &&
+       knightX + knightWidth > enemyX &&
+       knightBottom < enemyBottom + enemyHeight &&
+       knightBottom + knightHeight > enemyBottom){
+        takeDamage();
+    }
+  });
+}
+
+update();
+</script>
+</body>
+</html>
